@@ -77,6 +77,10 @@ public:
     return finger.verifyPassword();
   }
 
+  boolean isFingerReleased() {
+    return finger.getImage() == FINGERPRINT_NOFINGER;
+  }
+
   boolean hadFirstImage() {
     return firstImageSet;
   }
