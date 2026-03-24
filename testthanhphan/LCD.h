@@ -17,6 +17,16 @@ public:
     lcd.clear();
   }
 
+  void turnOn() {
+    lcd.backlight();
+    lcd.display();
+  }
+
+  void turnOff() {
+    lcd.noBacklight();
+    lcd.noDisplay();
+  }
+
   void print(String s) {
     lcd.print(s);
   }

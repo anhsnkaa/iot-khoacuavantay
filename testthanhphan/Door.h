@@ -14,7 +14,7 @@ public:
   }
 
   void lock() {
-    servo.write(10);
+    servo.write(0);
   }
 
   void unlock(){

@@ -21,8 +21,12 @@ char pass[] = "holi58206";
 #define VPIN_CHANGE_PASSWORD    V4
 #define VPIN_ADD_FINGERPRINT    V5
 #define VPIN_STATE              V6
+#define BLYNK_EVENT_SOS         "sos"
 
 // ======================= LCD =======================
+//lcd 1602
+//SCL connect to pin 22 in ESP32 (SCL pin)
+//SDA connect to pin 21 in ESP32 (SDA pin)
 LCD lcd;
 
 // ======================= KEYPAD =======================
@@ -73,12 +77,22 @@ byte oldState = 0;
 
 // ======================= TIMEOUT =======================
 #define UNLOCK_TIMEOUT 5
-#define CHANGE_PASSWORD_TIMEOUT 15
+#define CHANGE_PASSWORD_TIMEOUT 10
 #define ADD_FINGERPRINT_TIMEOUT 10
 #define WAIT_TIMEOUT 15
+#define SOS_TIMEOUT 30
+#define LCD_IDLE_TIMEOUT 15
+#define FINGERPRINT_LOCK_COOLDOWN 1500
 
 unsigned long expirationTime = 0;
 bool waitFingerRelease = false;
+bool unlockedByFingerprint = false;
+bool fingerprintAvailable = false;
+unsigned long fingerprintCooldownUntil = 0;
+unsigned long lastPresenceTime = 0;
+unsigned long lastUltrasonicReadAt = 0;
+bool obstacleDetected = false;
+bool lcdSleeping = false;
 
 // ======================= PASSWORD =======================
 String password = "0000";
@@ -99,8 +113,63 @@ bool isCloudReady() {
 }
 
 void updateFingerReleaseGuard() {
+  if (!fingerprintAvailable) {
+    waitFingerRelease = false;
+    return;
+  }
+
   if (waitFingerRelease && fingerprint.isFingerReleased()) {
     waitFingerRelease = false;
+  }
+}
+
+void refreshObstacleStatus() {
+  if (millis() - lastUltrasonicReadAt < 150) return;
+
+  lastUltrasonicReadAt = millis();
+  obstacleDetected = ultrasonic.checkObstacle();
+
+  if (obstacleDetected) {
+    lastPresenceTime = millis();
+  }
+}
+
+void wakeLCD() {
+  if (!lcdSleeping) return;
+
+  lcd.turnOn();
+  lcdSleeping = false;
+}
+
+void keepLCDAwake() {
+  wakeLCD();
+  lastPresenceTime = millis();
+}
+
+void sleepLCD() {
+  if (lcdSleeping) return;
+
+  lcd.turnOff();
+  lcdSleeping = true;
+}
+
+void syncLCDWithPresence() {
+  if (state != LOCK_STATE) {
+    keepLCDAwake();
+    return;
+  }
+
+  if (obstacleDetected) {
+    bool wasSleeping = lcdSleeping;
+    wakeLCD();
+    if (wasSleeping) {
+      displayPassword();
+    }
+    return;
+  }
+
+  if (millis() - lastPresenceTime >= LCD_IDLE_TIMEOUT * 1000UL) {
+    sleepLCD();
   }
 }
 
@@ -128,46 +197,54 @@ void resetBlynkButtons() {
 }
 
 void connectWiFiAndBlynk() {
+  WiFi.mode(WIFI_STA);
   WiFi.begin(ssid, pass);
-  Serial.print("Dang ket noi WiFi");
-
-  unsigned long start = millis();
-  while (WiFi.status() != WL_CONNECTED && millis() - start < 10000) {
-    delay(500);
-    Serial.print(".");
-  }
-  Serial.println();
-
-  if (WiFi.status() == WL_CONNECTED) {
-    Serial.println("WiFi OK");
-    Serial.print("IP: ");
-    Serial.println(WiFi.localIP());
-
-    Blynk.config(BLYNK_AUTH_TOKEN);
-    Blynk.connect(3000);
-
-    if (Blynk.connected()) {
-      Serial.println("Blynk OK");
-      resetBlynkButtons();
-      sendStateToBlynk("Device online");
-    } else {
-      Serial.println("Blynk fail");
-    }
-  } else {
-    Serial.println("WiFi fail");
-  }
+  Blynk.config(BLYNK_AUTH_TOKEN);
+  Serial.println("Khoi dong offline-first");
+  Serial.println("Keypad san sang, WiFi/Blynk se tu reconnect");
 }
 
 void reconnectBlynkIfNeeded() {
-  static unsigned long lastTry = 0;
+  static unsigned long lastWiFiTry = 0;
+  static unsigned long lastBlynkTry = 0;
+  static wl_status_t lastWiFiStatus = WL_IDLE_STATUS;
+  static bool wasBlynkConnected = false;
 
-  if (WiFi.status() == WL_CONNECTED && !Blynk.connected()) {
-    if (millis() - lastTry > 5000) {
-      lastTry = millis();
-      Serial.println("Dang reconnect Blynk...");
-      Blynk.connect(1000);
+  wl_status_t wifiStatus = WiFi.status();
+
+  if (wifiStatus != lastWiFiStatus) {
+    if (wifiStatus == WL_CONNECTED) {
+      Serial.println("WiFi OK");
+      Serial.print("IP: ");
+      Serial.println(WiFi.localIP());
+    } else {
+      Serial.println("WiFi offline, keypad van hoat dong");
     }
+
+    lastWiFiStatus = wifiStatus;
   }
+
+  if (wifiStatus != WL_CONNECTED) {
+    if (millis() - lastWiFiTry > 5000) {
+      lastWiFiTry = millis();
+      Serial.println("Dang reconnect WiFi...");
+      WiFi.disconnect();
+      WiFi.begin(ssid, pass);
+    }
+    return;
+  }
+
+  if (!Blynk.connected()) {
+    if (millis() - lastBlynkTry > 3000) {
+      lastBlynkTry = millis();
+      Serial.println("Dang reconnect Blynk...");
+      Blynk.connect(500);
+    }
+  } else if (!wasBlynkConnected) {
+    Serial.println("Blynk OK");
+  }
+
+  wasBlynkConnected = Blynk.connected();
 }
 
 void sendTimeoutBlynk() {
@@ -214,14 +291,38 @@ BLYNK_WRITE(VPIN_OPEN_DOOR) {
   }
 }
 
+void checkFingerprintAvailability() {
+  const byte maxRetries = 3;
+  fingerprintAvailable = false;
+
+  for (byte attempt = 0; attempt < maxRetries; attempt++) {
+    if (fingerprint.verifyPassword()) {
+      fingerprintAvailable = true;
+      return;
+    }
+
+    buzzer.failure();
+    lcd.display("Finger error", "Retry...", 1);
+  }
+
+  lcd.display("Finger error", "Password only", 1);
+  sendStateToBlynk("Fingerprint offline");
+}
+
 BLYNK_WRITE(VPIN_CLEAR_FINGERPRINT) {
   int value = param.asInt();
 
   if (value == 1) {
-    Serial.println("Xoa database van tay");
-    fingerprint.emptyDatabase();
-    buzzer.success();
-    sendEventToBlynk("notification", "Cleared fingerprint database");
+    if (fingerprintAvailable) {
+      Serial.println("Xoa database van tay");
+      fingerprint.emptyDatabase();
+      buzzer.success();
+      sendEventToBlynk("notification", "Cleared fingerprint database");
+    } else {
+      buzzer.failure();
+      sendEventToBlynk("notification", "Fingerprint sensor unavailable");
+    }
+
     Blynk.virtualWrite(VPIN_CLEAR_FINGERPRINT, 0);
   }
 }
@@ -267,8 +368,13 @@ BLYNK_WRITE(VPIN_ADD_FINGERPRINT) {
   int value = param.asInt();
 
   if (value == 1 && state == UNLOCK_STATE) {
-    Serial.println("Them van tay tu app");
-    state = ADD_FINGERPRINT_STATE;
+    if (fingerprintAvailable) {
+      Serial.println("Them van tay tu app");
+      state = ADD_FINGERPRINT_STATE;
+    } else {
+      buzzer.failure();
+      sendEventToBlynk("notification", "Fingerprint sensor unavailable");
+    }
   }
 
   if (value == 1) {
@@ -285,13 +391,11 @@ void setup() {
   buzzer.begin();
   fingerprint.begin();
 
-  while (!fingerprint.verifyPassword()) {
-    buzzer.failure();
-    lcd.display("Can't connect", "fingerprint", 1);
-  }
+  checkFingerprintAvailability();
 
   connectWiFiAndBlynk();
 
+  lastPresenceTime = millis();
   state = LOCK_STATE;
   oldState = 0;
 }
@@ -299,6 +403,8 @@ void setup() {
 void loop() {
   reconnectBlynkIfNeeded();
   updateFingerReleaseGuard();
+  refreshObstacleStatus();
+  syncLCDWithPresence();
 
   if (isCloudReady()) {
     Blynk.run();
@@ -342,7 +448,22 @@ void handleStateChange() {
 }
 
 void lockState() {
+  keepLCDAwake();
   door.lock();
+  fingerprintCooldownUntil = millis() + FINGERPRINT_LOCK_COOLDOWN;
+
+  if (!fingerprintAvailable) {
+    waitFingerRelease = false;
+    unlockedByFingerprint = false;
+  }
+
+  if (unlockedByFingerprint) {
+    waitFingerRelease = true;
+    unlockedByFingerprint = false;
+  } else {
+    waitFingerRelease = false;
+  }
+
   expirationTime = 0;
   inputPassword = "";
   displayPassword();
@@ -350,6 +471,7 @@ void lockState() {
 }
 
 void unlockState() {
+  keepLCDAwake();
   door.unlock();
   setTimeOut(UNLOCK_TIMEOUT);
   passwordAttempt = 0;
@@ -359,6 +481,15 @@ void unlockState() {
 }
 
 void addFingerprintState() {
+  keepLCDAwake();
+  if (!fingerprintAvailable) {
+    buzzer.failure();
+    lcd.display("Finger error", "Unavailable", 1);
+    sendStateToBlynk("Fingerprint unavailable");
+    state = UNLOCK_STATE;
+    return;
+  }
+
   if (fingerprint.isFullData()) {
     buzzer.failure();
     lcd.display("Fingerprint DB", "is full", 1);
@@ -374,6 +505,7 @@ void addFingerprintState() {
 }
 
 void changePasswordState() {
+  keepLCDAwake();
   inputChangePassword = "";
   setTimeOut(CHANGE_PASSWORD_TIMEOUT);
   displayPassword();
@@ -381,11 +513,18 @@ void changePasswordState() {
 }
 
 void SOS_State() {
+  keepLCDAwake();
+  unsigned long sosStartedAt = millis();
   lcd.display("Door is locked", "SOS mode");
   sendStateToBlynk("SOS!!!");
-  sendEventToBlynk("sos", "SOS triggered");
+  sendEventToBlynk(BLYNK_EVENT_SOS, "SOS triggered! Check the door now.");
 
   while (state == SOS_STATE) {
+    if (millis() - sosStartedAt >= SOS_TIMEOUT * 1000UL) {
+      state = LOCK_STATE;
+      break;
+    }
+
     buzzer.sos();
 
     if (isCloudReady()) {
@@ -408,7 +547,7 @@ void setTimeOut(unsigned long second) {
 }
 
 void updateTimeOutWhenObstacle() {
-  if (state == UNLOCK_STATE && ultrasonic.checkObstacle()) {
+  if (state == UNLOCK_STATE && obstacleDetected) {
     setTimeOut(UNLOCK_TIMEOUT);
   }
 }
@@ -416,6 +555,10 @@ void updateTimeOutWhenObstacle() {
 BLYNK_CONNECTED() {
   resetBlynkButtons();
   sendStateToBlynk("Device online");
+
+  if (!fingerprintAvailable) {
+    sendEventToBlynk("notification", "Fingerprint sensor unavailable");
+  }
 }
 
 void checkTimeOut() {
@@ -437,8 +580,10 @@ void checkTimeOut() {
 // ======================= INPUT =======================
 
 void readUserInput() {
+  if (state != oldState) return;
+
   if (state == LOCK_STATE) {
-    if (!waitFingerRelease) {
+    if (fingerprintAvailable && !waitFingerRelease && millis() >= fingerprintCooldownUntil) {
       checkFingerprint();
     }
   } else if (state == ADD_FINGERPRINT_STATE) {
@@ -448,6 +593,7 @@ void readUserInput() {
   char c = keypad.getKey();
   if (!c) return;
 
+  keepLCDAwake();
   buzzer.beep();
 
   switch (state) {
@@ -458,7 +604,7 @@ void readUserInput() {
     case UNLOCK_STATE:
       if (c == '1') {
         state = CHANGE_PASSWORD_STATE;
-      } else if (c == '2') {
+      } else if (c == '2' && fingerprintAvailable) {
         state = ADD_FINGERPRINT_STATE;
       } else if (c == '#') {
         state = LOCK_STATE;
@@ -482,6 +628,10 @@ void readUserInput() {
 void checkFingerprint() {
   uint8_t p = fingerprint.getFingerprintIDez();
 
+   if (p != FINGERPRINT_NOFINGER) {
+    keepLCDAwake();
+  }
+
   if (p != FINGERPRINT_NOFINGER && fingerprintAttempt == MAX_ATTEMPT_FINGER) {
     buzzer.failure();
     lcd.display("Fingerprint", "locked", 1);
@@ -493,6 +643,7 @@ void checkFingerprint() {
     buzzer.success();
     lcd.display("Valid finger", "Welcome back", 1);
     waitFingerRelease = true;
+    unlockedByFingerprint = true;
     state = UNLOCK_STATE;
     return;
   } else if (p != FINGERPRINT_NOFINGER) {
@@ -510,6 +661,13 @@ void checkFingerprint() {
 }
 
 void addFingerprint() {
+  if (!fingerprintAvailable) {
+    buzzer.failure();
+    lcd.display("Finger error", "Unavailable", 1);
+    state = UNLOCK_STATE;
+    return;
+  }
+
   if (!fingerprint.hadFirstImage()) {
     if (fingerprint.getFirstImage() == FINGERPRINT_OK) {
       buzzer.success();
@@ -616,7 +774,7 @@ void keypadInputChangePassword(char c) {
 
 void displayPassword() {
   if (state == LOCK_STATE) {
-    if (fingerprintAttempt < MAX_ATTEMPT_FINGER) {
+    if (fingerprintAvailable && fingerprintAttempt < MAX_ATTEMPT_FINGER) {
       lcd.display("Pass / Finger", code.substring(0, inputPassword.length()));
     } else {
       lcd.display("Input password", code.substring(0, inputPassword.length()));
@@ -624,6 +782,10 @@ void displayPassword() {
   } else if (state == CHANGE_PASSWORD_STATE) {
     lcd.display("New password", code.substring(0, inputChangePassword.length()));
   } else if (state == UNLOCK_STATE) {
-    lcd.display("1:Change pass", "2:Add finger");
+    if (fingerprintAvailable) {
+      lcd.display("1:Change pass", "2:Add finger");
+    } else {
+      lcd.display("1:Change pass", "#:Lock door");
+    }
   }
 }
