@@ -4,6 +4,7 @@
 
 #include <WiFi.h>
 #include <BlynkSimpleEsp32.h>
+#include <Preferences.h>
 #include "LCD.h"
 #include "Ultrasonic.h"
 #include "Buzzer.h"
@@ -64,6 +65,7 @@ Buzzer buzzer(BUZZER_PIN);
 
 // ======================= FINGERPRINT =======================
 Fingerprint fingerprint;
+Preferences preferences;
 
 // ======================= STATES =======================
 #define LOCK_STATE 1
@@ -99,6 +101,8 @@ String password = "0000";
 String inputPassword = "";
 String inputChangePassword = "";
 const String code = "****";
+const char *PASSWORD_NAMESPACE = "doorlock";
+const char *PASSWORD_KEY = "password";
 
 byte fingerprintAttempt = 0;
 byte passwordAttempt = 0;
@@ -183,6 +187,16 @@ void sendEventToBlynk(String eventName, String msg) {
   if (isCloudReady()) {
     Blynk.logEvent(eventName, msg);
   }
+}
+
+void loadPassword() {
+  preferences.begin(PASSWORD_NAMESPACE, false);
+  password = preferences.getString(PASSWORD_KEY, "0000");
+}
+
+void savePassword(const String &newPassword) {
+  password = newPassword;
+  preferences.putString(PASSWORD_KEY, password);
 }
 
 void resetBlynkButtons() {
@@ -383,20 +397,31 @@ BLYNK_WRITE(VPIN_ADD_FINGERPRINT) {
 }
 
 void setup() {
+  //115200 là tốc độ truyền dữ liệu
   Serial.begin(115200);
-
+  //khởi tạo màn hình lcd
   lcd.begin();
+  //khởi tạo servo
   door.begin();
+  //khởi tạo cảm biến siêu âm
   ultrasonic.begin();
+  //khởi tạo để phát âm báo
   buzzer.begin();
+  //khởi tạo cảm biến vân tay
   fingerprint.begin();
-
+  //nạp mật khẩu đã lưu
+  loadPassword();
+  //kiểm tra cảm biến vân tay
   checkFingerprintAvailability();
-
+  //kết nối wifi và blynk
   connectWiFiAndBlynk();
-
+  //lưu thời điểm bắt đầu, millis là số mili giây từ lúc board khởi động
   lastPresenceTime = millis();
+  //khởi tạo trạng thái ban đầu là khóa
   state = LOCK_STATE;
+  //lưu trạng thái cũ, so sánh trạng thái có thay đổi không,
+  //tránh cập nhật lcd blynk cửa quá nhiều lần,
+  //nếu state!=oldstate thì mới xử lý đổi trạng thái 
   oldState = 0;
 }
 
@@ -756,7 +781,7 @@ void keypadInputChangePassword(char c) {
       buzzer.failure();
       lcd.display("Pass must have", "4 digits", 1);
     } else {
-      password = inputChangePassword;
+      savePassword(inputChangePassword);
       buzzer.success();
       lcd.display("Password", "changed", 1);
       state = UNLOCK_STATE;

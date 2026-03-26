@@ -1,16 +1,24 @@
+//dùng PWM (Pulse Width Modulation) để tạo tần số
 class Buzzer {
 private:
+  //chân nối với buzzer
   byte buzzerPin;
+  //kênh pwm (esp32 có nhiều kênh)
   const int buzzerChannel = 3;
+  //độ phân giải pwm(8 bit)(giá trị từ 0-255)
   const int buzzerResolution = 8;
 
   void playTone(int frequency, int duration) {
+    //tạo sóng pwm với tần số hz
     ledcWriteTone(buzzerPin, frequency);
+    //bật âm lượng tối đa
     ledcWrite(buzzerPin, 255);
     delay(duration);
+    //tắt
     stopTone();
   }
 
+  //tắt âm thanh
   void stopTone() {
     ledcWrite(buzzerPin, 0);
   }
@@ -20,10 +28,12 @@ public:
     : buzzerPin(buzzerPin) {}
 
   void begin() {
+    //gắn pwm vào chân, tần số mặc định là 2000, độ phân giải là 8 bit
     ledcAttach(buzzerPin, 2000, buzzerResolution);
   }
 
   void beep() {
+    //kêu 1 tiếng ngắn 1500 hz trong 100ms
     playTone(1500, 100);
   }
 
