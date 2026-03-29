@@ -15,14 +15,14 @@
 char ssid[] = "Holi";
 char pass[] = "holi58206";
 
-#define VPIN_OPEN_DOOR          V0
-#define VPIN_CLEAR_FINGERPRINT  V1
-#define VPIN_STOP_SOS           V2
-#define VPIN_SHOW_PASSWORD      V3
-#define VPIN_CHANGE_PASSWORD    V4
-#define VPIN_ADD_FINGERPRINT    V5
-#define VPIN_STATE              V6
-#define BLYNK_EVENT_SOS         "sos"
+#define VPIN_OPEN_DOOR V0
+#define VPIN_CLEAR_FINGERPRINT V1
+#define VPIN_STOP_SOS V2
+#define VPIN_SHOW_PASSWORD V3
+#define VPIN_CHANGE_PASSWORD V4
+#define VPIN_ADD_FINGERPRINT V5
+#define VPIN_STATE V6
+#define BLYNK_EVENT_SOS "sos"
 
 // ======================= LCD =======================
 //lcd 1602
@@ -87,8 +87,6 @@ byte oldState = 0;
 #define FINGERPRINT_LOCK_COOLDOWN 1500
 
 unsigned long expirationTime = 0;
-bool waitFingerRelease = false;
-bool unlockedByFingerprint = false;
 bool fingerprintAvailable = false;
 unsigned long fingerprintCooldownUntil = 0;
 unsigned long lastPresenceTime = 0;
@@ -107,24 +105,13 @@ const char *PASSWORD_KEY = "password";
 byte fingerprintAttempt = 0;
 byte passwordAttempt = 0;
 
-#define MAX_ATTEMPT_PASSWORD 5
+#define MAX_ATTEMPT_PASSWORD 3
 #define MAX_ATTEMPT_FINGER 3
 
 // ======================================================
 
 bool isCloudReady() {
   return WiFi.status() == WL_CONNECTED && Blynk.connected();
-}
-
-void updateFingerReleaseGuard() {
-  if (!fingerprintAvailable) {
-    waitFingerRelease = false;
-    return;
-  }
-
-  if (waitFingerRelease && fingerprint.isFingerReleased()) {
-    waitFingerRelease = false;
-  }
 }
 
 void refreshObstacleStatus() {
@@ -223,7 +210,7 @@ void reconnectBlynkIfNeeded() {
   static unsigned long lastBlynkTry = 0;
   static wl_status_t lastWiFiStatus = WL_IDLE_STATUS;
   static bool wasBlynkConnected = false;
-
+  //wifi đang kết nối hay không
   wl_status_t wifiStatus = WiFi.status();
 
   if (wifiStatus != lastWiFiStatus) {
@@ -397,37 +384,22 @@ BLYNK_WRITE(VPIN_ADD_FINGERPRINT) {
 }
 
 void setup() {
-  //115200 là tốc độ truyền dữ liệu
   Serial.begin(115200);
-  //khởi tạo màn hình lcd
   lcd.begin();
-  //khởi tạo servo
   door.begin();
-  //khởi tạo cảm biến siêu âm
   ultrasonic.begin();
-  //khởi tạo để phát âm báo
   buzzer.begin();
-  //khởi tạo cảm biến vân tay
   fingerprint.begin();
-  //nạp mật khẩu đã lưu
   loadPassword();
-  //kiểm tra cảm biến vân tay
   checkFingerprintAvailability();
-  //kết nối wifi và blynk
   connectWiFiAndBlynk();
-  //lưu thời điểm bắt đầu, millis là số mili giây từ lúc board khởi động
   lastPresenceTime = millis();
-  //khởi tạo trạng thái ban đầu là khóa
   state = LOCK_STATE;
-  //lưu trạng thái cũ, so sánh trạng thái có thay đổi không,
-  //tránh cập nhật lcd blynk cửa quá nhiều lần,
-  //nếu state!=oldstate thì mới xử lý đổi trạng thái 
   oldState = 0;
 }
 
 void loop() {
   reconnectBlynkIfNeeded();
-  updateFingerReleaseGuard();
   refreshObstacleStatus();
   syncLCDWithPresence();
 
@@ -477,18 +449,6 @@ void lockState() {
   door.lock();
   fingerprintCooldownUntil = millis() + FINGERPRINT_LOCK_COOLDOWN;
 
-  if (!fingerprintAvailable) {
-    waitFingerRelease = false;
-    unlockedByFingerprint = false;
-  }
-
-  if (unlockedByFingerprint) {
-    waitFingerRelease = true;
-    unlockedByFingerprint = false;
-  } else {
-    waitFingerRelease = false;
-  }
-
   expirationTime = 0;
   inputPassword = "";
   displayPassword();
@@ -502,6 +462,7 @@ void unlockState() {
   passwordAttempt = 0;
   fingerprintAttempt = 0;
   lcd.display("Welcome back", 1);
+  lcd.display("1: Change pass", "2. Add finger");
   sendStateToBlynk("Unlocked");
 }
 
@@ -555,13 +516,6 @@ void SOS_State() {
     if (isCloudReady()) {
       Blynk.run();
     }
-
-    char c = keypad.getKey();
-    if (c == '#') {
-      buzzer.success();
-      state = LOCK_STATE;
-      break;
-    }
   }
 }
 
@@ -608,7 +562,7 @@ void readUserInput() {
   if (state != oldState) return;
 
   if (state == LOCK_STATE) {
-    if (fingerprintAvailable && !waitFingerRelease && millis() >= fingerprintCooldownUntil) {
+    if (fingerprintAvailable && millis() >= fingerprintCooldownUntil) {
       checkFingerprint();
     }
   } else if (state == ADD_FINGERPRINT_STATE) {
@@ -635,13 +589,6 @@ void readUserInput() {
         state = LOCK_STATE;
       }
       break;
-
-    case ADD_FINGERPRINT_STATE:
-      if (c == '#') {
-        state = UNLOCK_STATE;
-      }
-      break;
-
     case CHANGE_PASSWORD_STATE:
       keypadInputChangePassword(c);
       break;
@@ -653,7 +600,7 @@ void readUserInput() {
 void checkFingerprint() {
   uint8_t p = fingerprint.getFingerprintIDez();
 
-   if (p != FINGERPRINT_NOFINGER) {
+  if (p != FINGERPRINT_NOFINGER) {
     keepLCDAwake();
   }
 
@@ -667,8 +614,6 @@ void checkFingerprint() {
   if (p == FINGERPRINT_OK) {
     buzzer.success();
     lcd.display("Valid finger", "Welcome back", 1);
-    waitFingerRelease = true;
-    unlockedByFingerprint = true;
     state = UNLOCK_STATE;
     return;
   } else if (p != FINGERPRINT_NOFINGER) {
@@ -744,35 +689,13 @@ void checkPassword() {
     passwordAttempt++;
     inputPassword = "";
 
-    if (passwordAttempt == MAX_ATTEMPT_PASSWORD - 1) {
-      waitBeforeRetry();
-    } else if (passwordAttempt >= MAX_ATTEMPT_PASSWORD) {
+    if (passwordAttempt >= MAX_ATTEMPT_PASSWORD) {
       state = SOS_STATE;
     } else {
       lcd.display("Wrong password", 1);
       displayPassword();
     }
   }
-}
-
-void waitBeforeRetry() {
-  lcd.display("Wrong password", "Wait...", 1);
-
-  for (byte timer = WAIT_TIMEOUT; timer > 0; timer--) {
-    lcd.clear();
-    lcd.print("Try again in");
-    lcd.setCursor(0, 1);
-    lcd.print(timer);
-    lcd.print(" seconds   ");
-
-    if (isCloudReady()) {
-      Blynk.run();
-    }
-
-    delay(1000);
-  }
-
-  displayPassword();
 }
 
 void keypadInputChangePassword(char c) {
@@ -806,11 +729,5 @@ void displayPassword() {
     }
   } else if (state == CHANGE_PASSWORD_STATE) {
     lcd.display("New password", code.substring(0, inputChangePassword.length()));
-  } else if (state == UNLOCK_STATE) {
-    if (fingerprintAvailable) {
-      lcd.display("1:Change pass", "2:Add finger");
-    } else {
-      lcd.display("1:Change pass", "#:Lock door");
-    }
   }
 }
