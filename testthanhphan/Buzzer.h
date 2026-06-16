@@ -38,7 +38,7 @@ public:
   }
 
   void success() {
-    playTone(1200, 100);
+    playTone(1200,100);
     delay(120);
     playTone(1500, 100);
     delay(120);

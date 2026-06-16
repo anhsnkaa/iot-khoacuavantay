@@ -12,9 +12,8 @@
 #include "Door.h"
 #include <Keypad.h>
 
-char ssid[] = "Holi";
-char pass[] = "holi58206";
-
+char ssid[] = "F505R";
+char pass[] = "tumotdentam";
 #define VPIN_OPEN_DOOR V0
 #define VPIN_CLEAR_FINGERPRINT V1
 #define VPIN_STOP_SOS V2
@@ -126,8 +125,6 @@ void refreshObstacleStatus() {
 }
 
 void wakeLCD() {
-  if (!lcdSleeping) return;
-
   lcd.turnOn();
   lcdSleeping = false;
 }
@@ -138,8 +135,6 @@ void keepLCDAwake() {
 }
 
 void sleepLCD() {
-  if (lcdSleeping) return;
-
   lcd.turnOff();
   lcdSleeping = true;
 }
@@ -445,10 +440,8 @@ void handleStateChange() {
 }
 
 void lockState() {
-  keepLCDAwake();
   door.lock();
   fingerprintCooldownUntil = millis() + FINGERPRINT_LOCK_COOLDOWN;
-
   expirationTime = 0;
   inputPassword = "";
   displayPassword();
